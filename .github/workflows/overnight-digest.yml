@@ -7,8 +7,8 @@ on:
         type: boolean
         default: true
   schedule:
-    - cron: '0 7 * * *'
-      timezone: America/New_York
+    - cron: '30 7 * * *'
+      timezone: America/Chicago
 permissions:
   contents: read
 jobs:
