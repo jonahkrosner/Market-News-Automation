@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, time, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 from xml.etree import ElementTree as ET
 from zoneinfo import ZoneInfo
 import requests
@@ -21,6 +21,9 @@ QUERIES = {
     "Companies and earnings": "earnings guidance merger acquisition stocks after hours",
 }
 FALLBACK_FEEDS = (
+    ("Macro and central banks", "https://www.federalreserve.gov/feeds/press_all.xml"),
+    ("Global markets", "https://feeds.content.dowjones.io/public/rss/RSSMarketsMain"),
+    ("Companies and earnings", "https://feeds.content.dowjones.io/public/rss/WSJcomUSBusiness"),
     ("BBC Business", "https://feeds.bbci.co.uk/news/business/rss.xml"),
     ("BBC World", "https://feeds.bbci.co.uk/news/world/rss.xml"),
     ("MarketWatch", "https://feeds.content.dowjones.io/public/rss/mw_topstories"),
@@ -85,11 +88,10 @@ def collect(start, end, failed_feeds=None):
             stories.extend(items)
             if failed:
                 failures.add(failed)
-        if failures or not stories:
-            for items, failed in pool.map(lambda feed: fetch_feed(feed, start, end), FALLBACK_FEEDS):
-                stories.extend(items)
-                if failed:
-                    failures.add(failed)
+        for items, failed in pool.map(lambda feed: fetch_feed(feed, start, end), FALLBACK_FEEDS):
+            stories.extend(items)
+            if failed:
+                failures.add(failed)
     if failed_feeds is not None:
         failed_feeds.update(failures)
     unique = {}
@@ -99,46 +101,81 @@ def collect(start, end, failed_feeds=None):
             unique[key] = story
     return sorted(unique.values(), key=lambda x: datetime.fromisoformat(x["published_et"]).timestamp(), reverse=True)
 
-def summarize(story):
-    """Use accessible source text rather than invent missing reporting."""
-    candidates = [story.get("description", "")]
-    if story["url"].startswith("https://"):
+def source_paragraphs(url):
+    """Extract publicly accessible article text and metadata."""
+    if urlparse(url).scheme != "https" or urlparse(url).hostname == "news.google.com":
+        return []
+    try:
+        response = requests.get(url, timeout=(4, 8), headers={"User-Agent": "Mozilla/5.0"})
+        response.raise_for_status()
+        soup = BeautifulSoup(response.content[:1500000], "html.parser")
+    except requests.RequestException:
+        return []
+    paragraphs = []
+    for script in soup.find_all("script", type="application/ld+json"):
         try:
-            response = requests.get(story["url"], timeout=(4, 8), headers={"User-Agent": "Mozilla/5.0"})
-            response.raise_for_status()
-            soup = BeautifulSoup(response.content[:1500000], "html.parser")
-            article = soup.find("article") or soup.find("main")
-            if article:
-                candidates = [p.get_text(" ", strip=True) for p in article.find_all("p") if len(p.get_text(" ", strip=True)) > 80] + candidates
-        except requests.RequestException:
-            pass
+            data = json.loads(script.string or "")
+            nodes = data if isinstance(data, list) else [data]
+            for node in nodes:
+                if isinstance(node, dict):
+                    for item in [node] + (node.get("@graph") or []):
+                        if isinstance(item, dict) and isinstance(item.get("articleBody"), str):
+                            paragraphs.extend(item["articleBody"].splitlines())
+        except (ValueError, TypeError):
+            continue
+    for element in soup.select("nav, footer, aside, header, script, style"):
+        element.decompose()
+    article = soup.find("article") or soup.find("main") or soup
+    paragraphs.extend(p.get_text(" ", strip=True) for p in article.find_all("p"))
+    for meta in soup.select('meta[property="og:description"], meta[name="description"]'):
+        paragraphs.append(meta.get("content", ""))
+    return paragraphs
+
+def summarize(story):
+    """Return three or four substantive source sentences, or no summary."""
+    candidates = [story.get("description", "")] + source_paragraphs(story["url"])
     sentences = []
+    seen = set()
+    title = normalize_title(story["title"])
     for paragraph in candidates:
         for sentence in re.split(r"(?<=[.!?])\s+", paragraph.strip()):
-            if len(sentence) >= 45 and sentence[-1:] in ".!?" and sentence not in sentences:
-                sentences.append(sentence)
+            sentence = " ".join(sentence.split())
+            key = normalize_title(sentence)
+            if (len(sentence.split()) < 9 or len(sentence) > 450
+                or sentence[-1:] not in ".!?" or key in seen
+                or key in title or title in key
+                or re.search(r"subscribe|cookie policy|sign up|all rights reserved|javascript|privacy policy|click here|advertisement|copyright|read more", sentence, re.I)):
+                continue
+            seen.add(key)
+            sentences.append(sentence)
             if len(sentences) == 4:
                 return " ".join(sentences)
-    return " ".join(sentences) if sentences else "Summary unavailable from the accessible source; follow the link for reporting."
+    return " ".join(sentences) if len(sentences) >= 3 else None
 
 def render(start, end, stories, failed_feeds=()):
     header = [f"# Overnight Market Digest — {end:%B %d, %Y}",
               f"**Window:** {start:%Y-%m-%d %I:%M %p %Z} to {end:%Y-%m-%d %I:%M %p %Z}",
-              "", "Source-linked news and available source excerpts. Article claims and market implications are not independently verified.",
+              "", "Source-linked reporting excerpts. Only articles with sufficient accessible text are included.",
               "This feed is not comprehensive; RSS indexing may be delayed.", ""]
     observed = {story["category"] for story in stories}
-    categories = [*QUERIES, *(name for name, _ in FALLBACK_FEEDS if name in observed or name in failed_feeds)]
+    categories = [*QUERIES, *(name for name, _ in FALLBACK_FEEDS if name not in QUERIES and (name in observed or name in failed_feeds))]
     for category in categories:
         header.append(f"## {category}")
-        subset = [s for s in stories if s["category"] == category][:3]
-        if category in failed_feeds:
-            header.append("Headline feed unavailable.")
-        elif not subset:
+        subset = [s for s in stories if s["category"] == category][:15]
+        if not subset:
             header.append("No matching sourced headlines found in the window.")
-        with ThreadPoolExecutor(max_workers=3) as pool:
+        with ThreadPoolExecutor(max_workers=8) as pool:
             summaries = list(pool.map(summarize, subset))
+        included = 0
         for s, summary in zip(subset, summaries):
+            if not summary:
+                continue
+            if included == 3:
+                break
+            included += 1
             header.extend([f'### {s["title"]}', f'[Read article]({s["url"]}) — {s["published_et"][11:16]} ET', "", summary, ""])
+        if subset and not included:
+            header.append("No articles with sufficient accessible reporting in this window.")
         header.append("")
     return "\n".join(header) + "\n"
 
