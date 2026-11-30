@@ -1,4 +1,4 @@
-"""Source-linked overnight headlines, 20:00–07:00 America/New_York."""
+"""Source-linked overnight headlines, 20:00–08:30 America/New_York."""
 import json
 import logging
 import re
@@ -10,6 +10,7 @@ from urllib.parse import quote
 from xml.etree import ElementTree as ET
 from zoneinfo import ZoneInfo
 import requests
+from bs4 import BeautifulSoup
 
 TZ = ZoneInfo("America/New_York")
 ROOT = Path(__file__).resolve().parent
@@ -29,9 +30,9 @@ LOG = logging.getLogger("overnight")
 def window(now=None):
     now = (now or datetime.now(TZ)).astimezone(TZ)
     today = now.date()
-    # A manual run before 07:00 reviews the window ending today; after 07:00 likewise.
+    # A manual run before 08:30 reviews the window ending today; after 08:30 likewise.
     start = datetime.combine(today - timedelta(days=1), time(20), TZ)
-    end = datetime.combine(today, time(7), TZ)
+    end = datetime.combine(today, time(8, 30), TZ)
     return start, end
 
 def normalize_title(s):
@@ -56,7 +57,8 @@ def parse_rss(xml, start, end, category):
         except (TypeError, ValueError):
             continue
         results.append({"category": category, "title": title, "url": link,
-                        "published_et": published.isoformat()})
+                        "published_et": published.isoformat(),
+                        "description": BeautifulSoup(item.findtext("description") or "", "html.parser").get_text(" ", strip=True)})
     return results
 
 def fetch_feed(feed, start, end):
@@ -97,22 +99,46 @@ def collect(start, end, failed_feeds=None):
             unique[key] = story
     return sorted(unique.values(), key=lambda x: datetime.fromisoformat(x["published_et"]).timestamp(), reverse=True)
 
+def summarize(story):
+    """Use accessible source text rather than invent missing reporting."""
+    candidates = [story.get("description", "")]
+    if story["url"].startswith("https://"):
+        try:
+            response = requests.get(story["url"], timeout=(4, 8), headers={"User-Agent": "Mozilla/5.0"})
+            response.raise_for_status()
+            soup = BeautifulSoup(response.content[:1500000], "html.parser")
+            article = soup.find("article") or soup.find("main")
+            if article:
+                candidates = [p.get_text(" ", strip=True) for p in article.find_all("p") if len(p.get_text(" ", strip=True)) > 80] + candidates
+        except requests.RequestException:
+            pass
+    sentences = []
+    for paragraph in candidates:
+        for sentence in re.split(r"(?<=[.!?])\s+", paragraph.strip()):
+            if len(sentence) >= 45 and sentence[-1:] in ".!?" and sentence not in sentences:
+                sentences.append(sentence)
+            if len(sentences) == 4:
+                return " ".join(sentences)
+    return " ".join(sentences) if sentences else "Summary unavailable from the accessible source; follow the link for reporting."
+
 def render(start, end, stories, failed_feeds=()):
     header = [f"# Overnight Market Digest — {end:%B %d, %Y}",
               f"**Window:** {start:%Y-%m-%d %I:%M %p %Z} to {end:%Y-%m-%d %I:%M %p %Z}",
-              "", "Source-linked headlines only. Article claims and market implications are not independently verified.",
+              "", "Source-linked news and available source excerpts. Article claims and market implications are not independently verified.",
               "This feed is not comprehensive; RSS indexing may be delayed.", ""]
     observed = {story["category"] for story in stories}
     categories = [*QUERIES, *(name for name, _ in FALLBACK_FEEDS if name in observed or name in failed_feeds)]
     for category in categories:
         header.append(f"## {category}")
-        subset = [s for s in stories if s["category"] == category][:15]
+        subset = [s for s in stories if s["category"] == category][:3]
         if category in failed_feeds:
             header.append("Headline feed unavailable.")
         elif not subset:
             header.append("No matching sourced headlines found in the window.")
-        for s in subset:
-            header.append(f'- [{s["title"]}]({s["url"]}) — {s["published_et"][11:16]} ET')
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            summaries = list(pool.map(summarize, subset))
+        for s, summary in zip(subset, summaries):
+            header.extend([f'### {s["title"]}', f'[Read article]({s["url"]}) — {s["published_et"][11:16]} ET', "", summary, ""])
         header.append("")
     return "\n".join(header) + "\n"
 
