@@ -34,3 +34,12 @@ class EmailReportsTests(unittest.TestCase):
     def test_missing_secrets_rejected(self):
         with self.assertRaises(ValueError):
             email_reports.send("economic")
+
+    def test_morning_html_newsletter(self):
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "morning_brief.md").write_text("# Morning Brief\n### Story & markets\n[Read article](https://example.com/story)\nSummary.")
+            msg = email_reports.build_message("morning", "a@icloud.com", "a@icloud.com", Path(d))
+            html = msg.get_body(preferencelist=("html",)).get_content()
+            self.assertIn("Story &amp; markets", html)
+            self.assertIn('href="https://example.com/story"', html)
+            self.assertIn("Summary.", html)
