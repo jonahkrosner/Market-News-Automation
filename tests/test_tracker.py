@@ -19,8 +19,8 @@ class TrackerTests(unittest.TestCase):
     def test_dst_window(self):
         start, end = window(datetime(2026, 11, 2, 8, tzinfo=ZoneInfo("America/New_York")))
         self.assertEqual(start.hour, 20)
-        self.assertEqual((end.hour, end.minute), (8, 30))
-        self.assertEqual(end.astimezone(ZoneInfo("America/Chicago")).strftime("%H:%M"), "07:30")
+        self.assertEqual((end.hour, end.minute), (7, 0))
+        self.assertEqual(end.astimezone(ZoneInfo("America/Chicago")).strftime("%H:%M"), "06:00")
         self.assertEqual(start.utcoffset(), end.utcoffset())
     def test_rss_boundary(self):
         xml = b'<rss><channel><item><title>Test</title><link>https://example.com</link><pubDate>Mon, 02 Nov 2026 10:00:00 GMT</pubDate></item></channel></rss>'

@@ -1,4 +1,4 @@
-"""Source-linked overnight headlines, 20:00–08:30 America/New_York."""
+"""Source-linked overnight headlines, 20:00–07:00 America/New_York."""
 import json
 import logging
 import os
@@ -58,9 +58,8 @@ GEMINI_INSTRUCTIONS = (
 def window(now=None):
     now = (now or datetime.now(TZ)).astimezone(TZ)
     today = now.date()
-    # A manual run before 08:30 reviews the window ending today; after 08:30 likewise.
     start = datetime.combine(today - timedelta(days=1), time(20), TZ)
-    end = datetime.combine(today, time(8, 30), TZ)
+    end = datetime.combine(today, time(7), TZ)
     return start, end
 
 def normalize_title(s):
