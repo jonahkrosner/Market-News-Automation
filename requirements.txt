@@ -3,3 +3,4 @@ python-dotenv>=1,<2
 yfinance>=0.2.40,<2
 beautifulsoup4>=4.12,<5
 icalendar>=6,<8
+google-genai>=1.0,<3
