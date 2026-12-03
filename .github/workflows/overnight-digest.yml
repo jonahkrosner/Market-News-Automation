@@ -36,4 +36,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: morning-market-brief
-          path: morning_brief.md
+          path: |
+            morning_brief.md
+            morning_brief.html
