@@ -43,3 +43,17 @@ class EmailReportsTests(unittest.TestCase):
             self.assertIn("Story &amp; markets", html)
             self.assertIn('href="https://example.com/story"', html)
             self.assertIn("Summary.", html)
+
+    def test_newspaper_masthead_and_sections(self):
+        html = email_reports.newsletter_html(
+            "# Overnight Market Digest — December 3, 2026\n"
+            "## Morning letter\nGood morning.\n"
+            "## Sovereign rates\n**US** · 2Y 4% · 10Y 4.2% · 2s10s +20 bp\n"
+            "## Overnight headlines\n### A < B\n"
+            "[Read article](https://example.com/?a=1&b=2)\nSummary: Market news."
+        )
+        for expected in ("The Opening Bell", "December 3, 2026", "The Morning Letter",
+                         "The Rates Desk", "The Overnight Dispatch", "A &lt; B",
+                         "a=1&amp;b=2", "Market news.", "Georgia"):
+            self.assertIn(expected, html)
+        self.assertNotIn("Summary: Market news.", html)
